@@ -34,7 +34,9 @@ final class Fuel {
         }
     }
 
+    /** Fuel Log answers only apps signed with its own key, which a build of your own is not. Then it is as if it weren't there. */
     static boolean installed(Context c) {
+        if (c.checkSelfPermission("fuellog.mileage.permission.READ_CAR") != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
         try { c.getPackageManager().getPackageInfo(Apps.FUEL, 0); return true; } catch (android.content.pm.PackageManager.NameNotFoundException e) { return false; }
     }
 

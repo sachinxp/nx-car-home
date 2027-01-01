@@ -22,8 +22,8 @@ import java.net.URL;
  * Only after a tap, and only for two apps: a newer Car Home, and Open Headunit.
  */
 final class Install {
-    /** Each release must be tagged v1.2.3 and hold a file CarHome-1.2.3.apk, or displays can't find it. */
-    private static final String RELEASES = "https://github.com/mrtanmaypandey/car-home/releases/";
+    /** Where this version is published. Change it if the project gets another address. Each release must be tagged v1.2.3 and hold a file CarHome-1.2.3.apk, or displays can't find it. */
+    private static final String RELEASES = "https://github.com/sachinxp/nx-car-home/releases/";
 
     /** The app that percent is about, and the session Android has of it, else -1. */
     private static String app = "";
@@ -189,14 +189,14 @@ final class Install {
                 question = i.getParcelableExtra(Intent.EXTRA_INTENT);
                 asksFor = i.getAction();
             } else if (status != PackageInstaller.STATUS_SUCCESS && status != PackageInstaller.STATUS_FAILURE_ABORTED) {
-                message = status == PackageInstaller.STATUS_FAILURE_STORAGE ? "Not enough free space. Remove an app or some files and try again" : self ? "This display didn't install the update. Get it from carhome.bytanmay.com/setup" : "This display didn't install it. The page under How to connect has other ways";
+                message = status == PackageInstaller.STATUS_FAILURE_STORAGE ? "Not enough free space. Remove an app or some files and try again" : self ? "This display didn't install the update. Get it from github.com/sachinxp/nx-car-home" : "This display didn't install it. The page under How to connect has other ways";
             }
             Auto.changed();
         }
 
         /** Runs in the new version. Up to Android 9 another home screen may have come up while this one was being replaced. */
         private static void updated(Context c) {
-            message = "Car Home is now version " + version(c);
+            message = "NX Car Home is now version " + version(c);
             boolean asked = Store.prefs(c).getBoolean("updating", false);
             Store.prefs(c).edit().remove("updating").apply();
             if (asked && Build.VERSION.SDK_INT < 29) {

@@ -58,6 +58,14 @@ final class Welcome {
             p.start();
             return;
         }
+        say(c, LINE, failed);
+    }
+
+    /** Says a line in the display's own voice. failed runs when it has none. */
+    static void say(Context c, String line, Runnable failed) {
+        AudioManager am = c.getSystemService(AudioManager.class);
+        AudioAttributes a = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build();
+        AudioFocusRequest f = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK).setAudioAttributes(a).build();
         Handler main = new Handler(Looper.getMainLooper());
         TextToSpeech[] t = new TextToSpeech[1];
         t[0] = new TextToSpeech(c, status -> main.post(() -> {
@@ -75,7 +83,7 @@ final class Welcome {
                 @Override public void onError(String id) { end(); }
             });
             am.requestAudioFocus(f);
-            if (t[0].speak(LINE, TextToSpeech.QUEUE_FLUSH, null, "welcome") != TextToSpeech.SUCCESS) { am.abandonAudioFocusRequest(f); t[0].shutdown(); }
+            if (t[0].speak(line, TextToSpeech.QUEUE_FLUSH, null, "welcome") != TextToSpeech.SUCCESS) { am.abandonAudioFocusRequest(f); t[0].shutdown(); }
         }));
     }
 }

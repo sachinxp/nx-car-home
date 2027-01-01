@@ -1,15 +1,15 @@
-// The release build. For a quick test build without Gradle, use ./build.sh
+// Open this folder in Android Studio, or run ./gradlew assembleDebug
 plugins { alias(libs.plugins.android.application) }
 
 android {
     namespace = "app.carhome.launcher"
     compileSdk = 36
     defaultConfig {
-        applicationId = "carhome.launcher"
+        applicationId = "nx.carhome" // Its own, so it can be installed next to the original Car Home.
         minSdk = 26
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.3.0"
+        versionCode = 1
+        versionName = "1.0.0"
     }
     sourceSets.getByName("main") {
         manifest.srcFile("AndroidManifest.xml")
@@ -25,4 +25,7 @@ android {
     lint { abortOnError = false }
 }
 
-dependencies { testImplementation(libs.junit) }
+dependencies {
+    implementation("com.github.mik3y:usb-serial-for-android:3.8.1") // The ESP32 adapter. The same version as NX TPMS.
+    testImplementation(libs.junit)
+}

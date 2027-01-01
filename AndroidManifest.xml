@@ -6,6 +6,19 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Tyre pressure: the sensors by Bluetooth, or through the ESP32 adapter on USB. Neither has to be there. -->
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
+    <!-- Without neverForLocation, because Android would then hide sensors that look like a beacon, and these do. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Lets that service start on a display without Bluetooth. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <!-- Only for the notice that says which tyre it is while a map is in front. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
+    <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="fuellog.mileage.permission.READ_CAR" />
     <!-- For newer versions of Car Home and for Open Headunit, and only after a tap. Android asks again before it installs. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -19,7 +32,7 @@
         <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
         <package android:name="fuellog.mileage" />
     </queries>
-    <application android:label="Car Home" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Car" android:enableOnBackInvokedCallback="false">
+    <application android:label="NX Car Home" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@style/Car" android:enableOnBackInvokedCallback="false">
         <activity android:name=".HomeActivity" android:exported="true" android:launchMode="singleTask" android:stateNotNeeded="true" android:resizeableActivity="true"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|locale|layoutDirection|fontScale">
             <intent-filter>
@@ -35,11 +48,18 @@
         </activity>
         <!-- Follows speed and distance while a map or a video is in front. -->
         <service android:name=".DriveService" android:exported="false" android:foregroundServiceType="location" />
+        <!-- Listens to the tyre sensors, also while another app is in front. -->
+        <service android:name=".TpmsService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+        <!-- Shows nothing. With it, Android can remember that the ESP32 adapter is allowed. -->
+        <activity android:name=".UsbPlug" android:exported="true" android:theme="@android:style/Theme.NoDisplay" android:excludeFromRecents="true" android:noHistory="true" android:taskAffinity="">
+            <intent-filter><action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" /></intent-filter>
+            <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" android:resource="@xml/usb_adapters" />
+        </activity>
         <receiver android:name=".Install$Answer" android:exported="false">
             <intent-filter><action android:name="android.intent.action.MY_PACKAGE_REPLACED" /></intent-filter>
         </receiver>
         <!-- Android shows what is playing only to apps with notification access. No notification is ever read. -->
-        <service android:name=".MediaAccess" android:exported="true" android:label="Car Home music panel" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+        <service android:name=".MediaAccess" android:exported="true" android:label="NX Car Home music panel" android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
         </service>
     </application>

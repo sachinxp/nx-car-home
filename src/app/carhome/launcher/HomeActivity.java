@@ -52,8 +52,8 @@ import java.util.concurrent.Executors;
 
 /** The home screen. All positions are in the units of {@link Logic.Grid}, which fits them to any display. */
 public class HomeActivity extends Activity {
-    private static final int LOCATION = 1, PICTURE = 2, SOUND = 3, HOME = 4;
-    private static final String NO_PAGE = "Press the home button and choose Car Home";
+    private static final int LOCATION = 1, PICTURE = 2, SOUND = 3, HOME = 4, TYRES = 5, BACKUP = 6;
+    private static final String NO_PAGE = "Press the home button and choose NX Car Home";
     private static final int[] LIMITS = {0, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130};
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -73,6 +73,14 @@ public class HomeActivity extends Activity {
     private String autoName;
     private int wxTop;
     private View aqiStripe, wxPanel, weatherTile, muteTile;
+    /** Tyre pressure: the car, a figure and a line for each tyre, and the line below, first on the tile and then on its page. */
+    private final TyreArt[] tyreArt = new TyreArt[2];
+    private final TextView[][] tyreValue = new TextView[2][Tyres.COUNT], tyreText = new TextView[2][Tyres.COUNT];
+    private final TextView[] tyreNote = new TextView[2];
+    private final View[] tyreFoot = new View[2], tyreSnooze = new View[2];
+    private TextView tyreNow, tyreSource;
+    /** The sensors in the list to choose from, and what stands behind each. */
+    private final java.util.Map<String, TextView> sensors = new java.util.HashMap<>();
     private FrameLayout sheet;
     private String sheetName;
     /** The question whether Car Home may be the home screen. In front of everything else, and null when it is not asked. */
@@ -98,6 +106,7 @@ public class HomeActivity extends Activity {
         fuelLog = Fuel.installed(this);
         weather = Weather.saved(this);
         DriveService.log(this);
+        Tpms.load(this);
         Auto.listen(this);
         frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.BLACK);
@@ -122,9 +131,7 @@ public class HomeActivity extends Activity {
         build();
         root.setTag(w + "x" + h);
         if (!Store.prefs(this).getBoolean("set up", false)) openSettings();
-        else if ("All apps".equals(open)) openApps();
-        else if ("Settings".equals(open)) openSettings();
-        else if (Auto.NAME.equals(open)) openAuto();
+        else reopen(open);
         // Asked once, and never on the move. After that it is a line in Settings.
         if (offer == null && !Store.prefs(this).getBoolean("home asked", false) && DriveService.trip.mode != Logic.Trip.DRIVE && !Home.on(this)) offerHome();
     }
@@ -152,6 +159,9 @@ public class HomeActivity extends Activity {
         if (offer != null && Home.on(this)) closeOffer();
         Auto.onChange = this::showAuto;
         if (Auto.NAME.equals(sheetName)) openAuto();
+        Tpms.start(this);
+        Tpms.onChange = this::showTyres;
+        if (Tpms.SETTINGS.equals(sheetName) || pairing(sheetName) >= 0) reopen(sheetName); // Something may have been allowed meanwhile.
         showAuto();
         Auto.check(this);
         if (fuelLog && SystemClock.elapsedRealtime() > fuelRead) readFuel();
@@ -162,7 +172,8 @@ public class HomeActivity extends Activity {
 
     @Override protected void onPause() {
         visible = false;
-        DriveService.onChange = Auto.onChange = null;
+        DriveService.onChange = Auto.onChange = Tpms.onChange = null;
+        Tpms.discover(false);
         main.removeCallbacks(everySecond);
         media.stop();
         super.onPause();
@@ -179,6 +190,13 @@ public class HomeActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] names, int[] results) {
+        if (code == TYRES) {
+            DriveService.start(this);
+            // As below: refused for good, so only the system's own page can allow it now.
+            if (SystemClock.elapsedRealtime() - asked < 500 && !Tpms.allowed(this)) go(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", getPackageName(), null)));
+            reopen(sheetName);
+            return;
+        }
         DriveService.start(this);
         // An answer this quick means Android showed nothing, because it was refused for good. Only the system's own page can allow it now.
         if (SystemClock.elapsedRealtime() - asked < 500 && !located() && !shouldShowRequestPermissionRationale(Manifest.permission.ACCESS_FINE_LOCATION)) {
@@ -199,6 +217,7 @@ public class HomeActivity extends Activity {
             if (root == null) return;
             if (wantLight() != p.light) rebuild();
             showCar();
+            Tpms.discover(pairing(sheetName) >= 0);
             if (Install.percent >= 0 || Auto.NAME.equals(sheetName) || "Settings".equals(sheetName)) showAuto();
             long t = SystemClock.elapsedRealtime();
             if (t > nextWeather && !fetching) fetchWeather();
@@ -335,7 +354,19 @@ public class HomeActivity extends Activity {
         Object size = root.getTag();
         build();
         root.setTag(size);
-        if ("Settings".equals(open)) openSettings(); else if ("All apps".equals(open)) openApps(); else if (Auto.NAME.equals(open)) openAuto();
+        reopen(open);
+    }
+
+    private void reopen(String page) {
+        if (page == null) return;
+        switch (page) {
+            case "Settings": openSettings(); break;
+            case "All apps": openApps(); break;
+            case Auto.NAME: openAuto(); break;
+            case Tpms.NAME: openTyres(); break;
+            case Tpms.SETTINGS: openTyreSettings(); break;
+            default: if (pairing(page) >= 0) openTyre(pairing(page));
+        }
     }
 
     private void build() {
@@ -367,27 +398,8 @@ public class HomeActivity extends Activity {
         }
         button(car, "Figures", 0, base + 2, w, 126, () -> { if (fuelLog) openFuel("dashboard"); });
 
-        // Maps, with two places.
-        w = grid.at[Logic.MAP][2];
-        h = grid.at[Logic.MAP][3] - 96;
-        FrameLayout go = panel(Logic.MAP);
-        String maps = Apps.maps(this), mapsName = maps == null ? "your maps app" : Apps.name(this, maps);
         autoText = null;
-        if (Auto.on(this)) { // Two equal buttons.
-            half(go, 0, "Map", mapsName, R.drawable.ic_maps, this::openMaps);
-            line(go, w / 2 - 1, 0, 2, h);
-            autoText = half(go, 1, autoName = Auto.name(this), "", R.drawable.ic_auto, this::tapAuto);
-            ((View) autoText.getParent()).setOnLongClickListener(v -> { openAuto(); return true; });
-        } else {
-            FrameLayout map = button(go, "Open " + mapsName, 0, 0, w, h, this::openMaps);
-            text(map, "Map", 28, h / 2 - 61, w - 170, 88, 68, figures, p.ink, Gravity.START);
-            text(map, "Open " + mapsName, 28, h / 2 + 23, w - 150, 28, 23, medium, p.soft, Gravity.START);
-            icon(map, R.drawable.ic_maps, w - 112, h / 2 - 42, 84, p.accent);
-        }
-        line(go, 0, h, w, 2);
-        line(go, w / 2 - 1, h, 2, 96);
-        place(go, "Work", 0, h + 2, w / 2 - 1, 94);
-        place(go, "Home", w / 2 + 1, h + 2, w - w / 2 - 1, 94);
+        if (Tpms.on(this)) tyreTile(); else mapTile();
 
         // Air and weather.
         w = grid.at[Logic.AIR][2];
@@ -457,6 +469,29 @@ public class HomeActivity extends Activity {
         showMedia();
         showMute();
         showAuto();
+        showTyres();
+    }
+
+    /** Maps, with two places. */
+    private void mapTile() {
+        int w = grid.at[Logic.MAP][2], h = grid.at[Logic.MAP][3] - 96;
+        FrameLayout go = panel(Logic.MAP);
+        String maps = Apps.maps(this), mapsName = maps == null ? "your maps app" : Apps.name(this, maps);
+        if (Auto.on(this)) { // Two equal buttons.
+            half(go, 0, "Map", mapsName, R.drawable.ic_maps, this::openMaps);
+            line(go, w / 2 - 1, 0, 2, h);
+            autoText = half(go, 1, autoName = Auto.name(this), "", R.drawable.ic_auto, this::tapAuto);
+            ((View) autoText.getParent()).setOnLongClickListener(v -> { openAuto(); return true; });
+        } else {
+            FrameLayout map = button(go, "Open " + mapsName, 0, 0, w, h, this::openMaps);
+            text(map, "Map", 28, h / 2 - 61, w - 170, 88, 68, figures, p.ink, Gravity.START);
+            text(map, "Open " + mapsName, 28, h / 2 + 23, w - 150, 28, 23, medium, p.soft, Gravity.START);
+            icon(map, R.drawable.ic_maps, w - 112, h / 2 - 42, 84, p.accent);
+        }
+        line(go, 0, h, w, 2);
+        line(go, w / 2 - 1, h, 2, 96);
+        place(go, "Work", 0, h + 2, w / 2 - 1, 94);
+        place(go, "Home", w / 2 + 1, h + 2, w - w / 2 - 1, 94);
     }
 
     /** Half of the space Map has when it is alone. Returns the lower line. */
@@ -716,7 +751,8 @@ public class HomeActivity extends Activity {
             else useForAuto(Auto.APP);
         });
         setting(s, "Use another app", "If this display has one, such as ZLink or AutoKit", ours ? "Choose" : Auto.name(this), () -> openPicker("Choose an app", a -> useForAuto(Apps.pkg(a.id).equals(Auto.APP) ? Auto.APP : a.id)));
-        setting(s, "Button next to Map", "Hold it to come back to this page", Auto.on(this) ? "On" : "Off", () -> autoButton(!Auto.on(this)));
+        boolean tyres = Tpms.on(this); // They have the place where the button would be.
+        setting(s, tyres ? "Open when a phone connects" : "Button next to Map", tyres ? "Hold an app button to point it at this app" : "Hold it to come back to this page", Auto.on(this) ? "On" : "Off", () -> autoButton(!Auto.on(this)));
         setting(s, "How to connect", "See " + Auto.HELP, "Open", () -> { if (!go(new Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://" + Auto.HELP)))) say("On your phone, open " + Auto.HELP); });
     }
 
@@ -790,6 +826,223 @@ public class HomeActivity extends Activity {
         Store.prefs(this).edit().putBoolean("muted", on).apply();
         showMute();
         showMedia();
+    }
+
+    // ---- Tyre pressure, from NX TPMS ----
+    /** Which tyre a page is about, or -1. */
+    private static int pairing(String page) { return page == null ? -1 : Tyres.index(Tyres.NAME, page); }
+
+    /** In the place of the map: a car from above with a figure at each wheel, and one line about all of them. */
+    private void tyreTile() {
+        int w = grid.at[Logic.MAP][2], h = grid.at[Logic.MAP][3], top = h - 62;
+        FrameLayout in = panel(Logic.MAP), b = button(in, Tpms.NAME, 0, 0, w, top, this::openTyres);
+        wheels(0, b, 0, w, top, Math.min(1.5f, top / 188f), 0);
+        foot(0, in, top, w, 62);
+        tyreValue[0][Tyres.SPARE] = text(in, "", w - 150, top + 2, 126, 60, 24, bold, p.ink, Gravity.END);
+    }
+
+    /** The four wheels around the car, in a space that starts at y. k makes the words larger where there is room, and down leaves some above them. */
+    private void wheels(int at, ViewGroup in, int y, int w, int h, float k, int down) {
+        int high = Math.min(h - 28, Math.round(w * .3f * TyreArt.HIGH / TyreArt.WIDE)), wide = high * TyreArt.WIDE / TyreArt.HIGH, side = (w - wide) / 2;
+        k = Math.min(k, side / 150f);
+        int big = Math.round(50 * k), small = Math.round(21 * k);
+        tyreArt[at] = put(in, new TyreArt(this, p, high * grid.scale / TyreArt.HIGH), side, y + (h - high) / 2, wide, high);
+        for (int i = 0; i < 4; i++) {
+            int x = i % 2 == 0 ? 0 : w - side, mid = y + h / 4 + i / 2 * (h / 2) + down;
+            tyreValue[at][i] = text(in, "", x, mid - Math.round(39 * k), side, Math.round(52 * k), big, figures, p.ink, Gravity.CENTER);
+            tyreText[at][i] = text(in, "", x, mid + Math.round(13 * k), side, Math.round(26 * k), small, medium, p.soft, Gravity.CENTER);
+        }
+    }
+
+    /** The line below, which turns red in an alarm and then has a button to silence it. */
+    private void foot(int at, ViewGroup in, int y, int w, int h) {
+        line(in, 0, y, w, 2);
+        tyreFoot[at] = put(in, new View(this), 0, y, w, h);
+        tyreNote[at] = text(in, "", 24, y + 2, w - 176, h - 2, 26, bold, p.ink, Gravity.START);
+        FrameLayout b = button(in, "Snooze", w - 150, y, 150, h, Tpms::snooze);
+        text(b, "Snooze", 0, 2, 150, h - 2, 26, bold, Color.WHITE, Gravity.CENTER);
+        View v = new View(this);
+        v.setBackgroundColor(0x66FFFFFF);
+        put(b, v, 0, 12, 2, h - 24);
+        tyreSnooze[at] = b;
+    }
+
+    private int tyreColour(Tyres.State s) { return s.alarm() ? p.over : s == Tyres.State.LATE || s == Tyres.State.LOST ? p.warn : s == Tyres.State.OK ? p.accent : p.dot; }
+
+    private void showTyres() {
+        if (root == null || !Tpms.on(this)) return;
+        tyresAt(0);
+        if (Tpms.NAME.equals(sheetName)) {
+            tyresAt(1);
+            set(tyreSource, Tpms.source());
+        }
+        if (pairing(sheetName) >= 0) showSensors();
+    }
+
+    private void tyresAt(int at) {
+        int[] colours = new int[4];
+        boolean alarm = false;
+        for (int i = 0; i < Tyres.COUNT; i++) {
+            Tpms.Tyre t = Tpms.tyres[i];
+            boolean old = t.state == Tyres.State.LOST || t.seen < 0;
+            alarm |= t.state.alarm();
+            if (i < 4) colours[i] = tyreColour(t.state);
+            String value = old ? "--" : Tyres.pressure(t.psi, Tpms.bar);
+            if (at == 0 && i == Tyres.SPARE) { set(tyreValue[0][i], t.mac == null ? Tyres.unit(Tpms.bar) : "Spare " + value); continue; }
+            set(tyreValue[at][i], i == Tyres.SPARE && !old ? value + " " + Tyres.unit(Tpms.bar) : value);
+            tyreValue[at][i].setTextColor(t.state.alarm() ? p.over : old ? p.soft : p.ink);
+            set(tyreText[at][i], tyreLine(t, at == 1));
+            tyreText[at][i].setTextColor(t.state.alarm() ? p.over : t.state == Tyres.State.LATE || t.state == Tyres.State.LOST ? p.warn : p.soft);
+        }
+        tyreArt[at].show(colours);
+        boolean loud = Tpms.ringing();
+        set(tyreNote[at], Tyres.summary(Tpms.states()));
+        tyreFoot[at].setBackgroundColor(loud ? p.alert : Color.TRANSPARENT);
+        tyreNote[at].setTextColor(loud ? Color.WHITE : alarm ? p.over : p.ink);
+        tyreSnooze[at].setVisibility(loud ? View.VISIBLE : View.GONE);
+        if (at == 0) tyreValue[0][Tyres.SPARE].setVisibility(loud ? View.GONE : View.VISIBLE); else tyreSource.setVisibility(loud ? View.GONE : View.VISIBLE);
+    }
+
+    /** What is under a figure: what is wrong, else the temperature. The page has room for the age too. */
+    private String tyreLine(Tpms.Tyre t, boolean room) {
+        String temp = Logic.deg(t.temp) + (Logic.units == Logic.US ? "F" : "C");
+        switch (t.state) {
+            case NONE: return room ? "Tap to add" : "no sensor";
+            case WAITING: return "waiting";
+            case LOST: return "no signal";
+            case LATE: return Tyres.ago(SystemClock.elapsedRealtime() - t.seen);
+            case OK: return room ? temp + ", " + Tyres.ago(SystemClock.elapsedRealtime() - t.seen) : temp;
+            default: return Tyres.problem(t.state) + (t.state == Tyres.State.HOT || room ? ", " + temp : "");
+        }
+    }
+
+    private void openTyres() {
+        FrameLayout s = openSheet(Tpms.NAME);
+        int w = grid.at[Logic.SHEET][2], h = grid.at[Logic.SHEET][3], low = h - 62, spare = low - 96, room = spare - 98;
+        toggle(s, w - 326, () -> "Settings", this::openTyreSettings);
+        line(s, w - 326, 0, 2, 96);
+        for (int i = 0; i < 4; i++) {
+            int n = i;
+            button(s, Tyres.NAME[i], i % 2 * (w / 2), 98 + i / 2 * (room / 2), w / 2, room / 2, () -> openTyre(n));
+        }
+        float k = Math.min(1.9f, room / 2 / 132f);
+        wheels(1, s, 98, w, room, k, 14);
+        for (int i = 0; i < 4; i++) text(s, Tyres.NAME[i], i % 2 == 0 ? 24 : w - 224, 110 + i / 2 * (room / 2), 200, 30, 22, bold, p.soft, i % 2 == 0 ? Gravity.START : Gravity.END);
+        line(s, 0, spare, w, 2);
+        FrameLayout b = button(s, Tyres.NAME[Tyres.SPARE], 0, spare + 2, w, 94, () -> openTyre(Tyres.SPARE));
+        text(b, "Spare", 32, 14, w - 370, 36, 30, bold, p.ink, Gravity.START);
+        tyreText[1][Tyres.SPARE] = text(b, "", 32, 51, w - 370, 28, 21, medium, p.soft, Gravity.START);
+        tyreValue[1][Tyres.SPARE] = text(b, "", w - 332, 0, 300, 94, 44, figures, p.ink, Gravity.END);
+        foot(1, s, low, w, 62);
+        tyreNote[1].getLayoutParams().width = px(330);
+        tyreSource = text(s, "", 360, low + 2, w - 392, 60, 21, medium, p.soft, Gravity.END);
+        showTyres();
+    }
+
+    /** One tyre: its sensor now, and every sensor in reach to choose from. */
+    private void openTyre(int n) {
+        ScrollView old = Tyres.NAME[n].equals(sheetName) ? (ScrollView) sheet.findViewWithTag("list") : null;
+        int at = old == null ? 0 : old.getScrollY(), w = grid.at[Logic.SHEET][2];
+        FrameLayout s = openSheet(Tyres.NAME[n]), list = new FrameLayout(this);
+        if (Tpms.on(this)) toggle(s, w - 326, () -> "Back", this::openTyres);
+        line(s, w - 326, 0, 2, 96);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setTag("list");
+        scroll.addView(list);
+        Tpms.discover(true);
+        settingY = 0;
+        Tpms.Tyre t = Tpms.tyres[n];
+        tyreNow = null;
+        sensors.clear();
+        if (t.mac != null) {
+            tyreNow = setting(list, "Sensor " + t.mac, "Tap to remove it from this tyre", "", () -> { Tpms.pair(this, n, null); openTyre(n); });
+            setting(list, "Alarm for this tyre", "Muted, it still shows here but makes no sound", t.muted ? "Muted" : "On", () -> { t.muted = !t.muted; Tpms.save(this); openTyre(n); });
+        }
+        if (Tpms.asking(this)) setting(list, "Bluetooth", "Android counts looking for sensors as location", "Allow", this::allowTyres);
+        for (Tpms.Found f : Tpms.found.values()) {
+            if (f.mac.equals(t.mac)) continue;
+            int on = -1;
+            for (int i = 0; i < Tyres.COUNT; i++) if (f.mac.equals(Tpms.tyres[i].mac)) on = i;
+            sensors.put(f.mac, setting(list, f.name == null ? f.mac : f.name + "  " + f.mac, on < 0 ? "Tap to use it for this tyre" : "Now on " + Tyres.NAME[on].toLowerCase(Locale.ROOT) + ". Tap to move it here", "", () -> {
+                Tpms.pair(this, n, f.mac);
+                openTyres();
+            }));
+        }
+        text(list, "Looking for sensors. Each one speaks up now and then.", 32, settingY + 22, w - 64, 32, 23, medium, p.soft, Gravity.START);
+        text(list, "Letting a little air out of this tyre often wakes its sensor.", 32, settingY + 56, w - 64, 32, 23, medium, p.soft, Gravity.START);
+        list.setMinimumHeight(px(settingY + 110));
+        put(s, scroll, 0, 98, w, grid.at[Logic.SHEET][3] - 98);
+        if (at > 0) scroll.post(() -> scroll.scrollTo(0, at));
+        showSensors();
+    }
+
+    /** Keeps the figures in the list fresh, and draws it again when a sensor is new. */
+    private void showSensors() {
+        int n = pairing(sheetName);
+        Tpms.Tyre t = Tpms.tyres[n];
+        if (tyreNow != null) set(tyreNow, t.seen < 0 ? "Waiting" : Tyres.pressure(t.psi, Tpms.bar) + " " + Tyres.unit(Tpms.bar));
+        for (Tpms.Found f : Tpms.found.values()) {
+            if (f.mac.equals(t.mac)) continue;
+            TextView v = sensors.get(f.mac);
+            if (v == null) { openTyre(n); return; }
+            set(v, Tyres.pressure(f.psi, Tpms.bar) + " " + Tyres.unit(Tpms.bar) + ", " + Logic.deg(f.temp));
+        }
+    }
+
+    private void allowTyres() {
+        asked = SystemClock.elapsedRealtime();
+        requestPermissions(Tpms.asks(), TYRES);
+    }
+
+    private void openTyreSettings() {
+        ScrollView old = Tpms.SETTINGS.equals(sheetName) ? (ScrollView) sheet.findViewWithTag("list") : null;
+        int at = old == null ? 0 : old.getScrollY(), w = grid.at[Logic.SHEET][2];
+        boolean on = Tpms.on(this), bar = Tpms.bar;
+        Tyres.Rules r = Tpms.rules;
+        FrameLayout s = openSheet(Tpms.SETTINGS), list = new FrameLayout(this);
+        ScrollView scroll = new ScrollView(this);
+        scroll.setTag("list");
+        scroll.addView(list);
+        settingY = 0;
+        setting(list, "Large tile", on ? "Tap to have Map, Work and Home there" : "Tap to have the tyres there", on ? "Tyres" : "Map", () -> {
+            Tpms.on(this, !on);
+            build();
+            fitTag();
+            openTyreSettings();
+        });
+        if (on) {
+            setting(list, "Sensors", Tpms.source(), Tpms.asking(this) ? "Allow" : Tpms.paired() + " of " + Tyres.COUNT, Tpms.asking(this) ? this::allowTyres : this::openTyres);
+            setting(list, "Copy from NX TPMS", "Sensors and limits, from its settings backup", "Choose", () -> pick(BACKUP, "*/*"));
+        }
+        setting(list, "Pressure unit", "For the tyres only", Tyres.unit(bar), () -> { Tpms.bar = !bar; kept(); });
+        stepper(list, "Too low", "The alarm sounds below this", Tyres.pressure(r.low, bar) + " " + Tyres.unit(bar), d -> r.low = Math.max(5, Math.min(r.high - 1, r.low + d)));
+        stepper(list, "Too high", "The alarm sounds above this", Tyres.pressure(r.high, bar) + " " + Tyres.unit(bar), d -> r.high = Math.max(r.low + 1, Math.min(150, r.high + d)));
+        stepper(list, "Too hot", "The alarm sounds above this", Logic.deg(r.hot) + (Logic.units == Logic.US ? "F" : "C"), d -> r.hot = Math.max(40, Math.min(120, r.hot + d * 5)));
+        stepper(list, "No signal after", "It then sounds for a few seconds, once", r.lost + " min", d -> { r.lost = Math.max(3, Math.min(60, r.lost + d)); r.late = Math.max(2, Math.round(r.lost * .7f)); });
+        stepper(list, "Snooze", "How long the button silences the alarm", r.snooze + " min", d -> r.snooze = Math.max(1, Math.min(60, r.snooze + d)));
+        setting(list, "Alarm sound", "Also while another app is in front", Tpms.sound ? "On" : "Off", () -> { Tpms.sound = !Tpms.sound; kept(); });
+        setting(list, "Spoken check", "Says once per drive how the tyres are", Tpms.voice ? "On" : "Off", () -> { Tpms.voice = !Tpms.voice; kept(); });
+        list.setMinimumHeight(px(settingY));
+        put(s, scroll, 0, 98, w, grid.at[Logic.SHEET][3] - 98);
+        if (at > 0) scroll.post(() -> scroll.scrollTo(0, at));
+    }
+
+    private void kept() {
+        Tpms.save(this);
+        openTyreSettings();
+        showTyres();
+    }
+
+    /** A line of settings with a button on each side of its value. */
+    private void stepper(FrameLayout in, String title, String sub, String value, java.util.function.IntConsumer step) {
+        int w = grid.at[Logic.SHEET][2], y = settingY;
+        text(in, title, 32, y + 18, w - 402, 36, 30, bold, p.ink, Gravity.START);
+        text(in, sub, 32, y + 56, w - 402, 28, 21, medium, p.soft, Gravity.START);
+        text(button(in, title + ", less", w - 354, y, 104, 104, () -> { step.accept(-1); kept(); }), "\u2212", 0, 0, 104, 104, 46, bold, p.accent, Gravity.CENTER);
+        text(in, value, w - 250, y, 146, 104, 30, bold, p.ink, Gravity.CENTER);
+        text(button(in, title + ", more", w - 104, y, 104, 104, () -> { step.accept(1); kept(); }), "+", 0, 0, 104, 104, 46, bold, p.accent, Gravity.CENTER);
+        line(in, 0, y + 104, w, 2);
+        settingY += 106;
     }
 
     // ---- Opening things ----
@@ -927,18 +1180,18 @@ public class HomeActivity extends Activity {
         int all = Math.round((frame.getWidth() - frame.getPaddingLeft() - frame.getPaddingRight()) / grid.scale), high = Math.round((frame.getHeight() - frame.getPaddingTop() - frame.getPaddingBottom()) / grid.scale);
         int w = 800, h = 376, way = Home.way(this);
         FrameLayout card = panel(offer, (all - w) / 2, (high - h) / 2, w, h);
-        text(card, "Make Car Home your home screen?", 40, 32, w - 80, 60, 40, figures, p.ink, Gravity.START);
+        text(card, "Make NX Car Home your home screen?", 40, 32, w - 80, 60, 40, figures, p.ink, Gravity.START);
         text(card, "It then opens by itself when the display starts.", 40, 104, w - 80, 34, 26, medium, p.soft, Gravity.START);
         text(card, "Your old home screen stays on the display.", 40, 142, w - 80, 34, 26, medium, p.soft, Gravity.START);
-        text(card, way == Home.QUESTION ? "Next, tap Car Home, then Set as default." : way == Home.LIST ? "Next, tap Car Home, then Always." : "Next, choose Car Home in the display's settings.", 40, 196, w - 80, 36, 28, bold, p.accent, Gravity.START);
+        text(card, way == Home.QUESTION ? "Next, tap NX Car Home, then Set as default." : way == Home.LIST ? "Next, tap NX Car Home, then Always." : "Next, choose NX Car Home in the display's settings.", 40, 196, w - 80, 36, 28, bold, p.accent, Gravity.START);
         FrameLayout yes = panel(card, 40, 260, 460, 84), no = panel(card, 516, 260, w - 556, 84);
         ((GradientDrawable) yes.getBackground()).setColor(p.accent);
         ((GradientDrawable) no.getBackground()).setColor(p.line);
-        text(button(yes, "Yes, use Car Home", 0, 0, 460, 84, () -> {
+        text(button(yes, "Yes, use NX Car Home", 0, 0, 460, 84, () -> {
             closeOffer();
             asked = SystemClock.elapsedRealtime();
             if (!Home.ask(this, HOME)) say(NO_PAGE);
-        }), "Yes, use Car Home", 0, 0, 460, 84, 32, bold, p.panel, Gravity.CENTER);
+        }), "Yes, use NX Car Home", 0, 0, 460, 84, 32, bold, p.panel, Gravity.CENTER);
         text(button(no, "Not now", 0, 0, w - 556, 84, () -> { closeOffer(); say("You can change this in Settings"); }), "Not now", 0, 0, w - 556, 84, 32, bold, p.ink, Gravity.CENTER);
     }
 
@@ -963,9 +1216,10 @@ public class HomeActivity extends Activity {
             asked = SystemClock.elapsedRealtime();
             if (!located()) requestPermissions(new String[] {Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION}, LOCATION);
         });
+        setting(list, Tpms.NAME, "Sensors, limits and the alarm", Tpms.on(this) ? Tpms.paired() > 0 ? "On" : "Set up" : "Off", this::openTyreSettings);
         setting(list, "Song names", "Needs notification access. No notification is read", media.allowed ? "On" : "Allow", this::allowSongs);
         boolean isHome = Home.on(this);
-        setting(list, "Home screen", "Open Car Home when the display starts", isHome ? "On" : "Choose", () -> { if (!isHome) offerHome(); else if (!Home.page(this)) say(NO_PAGE); });
+        setting(list, "Home screen", "Open NX Car Home when the display starts", isHome ? "On" : "Choose", () -> { if (!isHome) offerHome(); else if (!Home.page(this)) say(NO_PAGE); });
         setting(list, Auto.NAME, "Maps, music and calls from an Android phone", Auto.on(this) ? "On" : "Set up", this::openAuto);
         int shape = Store.prefs(this).getInt("car shape", 0);
         setting(list, "Your car", "Shape and colour, or your own picture", shape < 0 ? "Your picture" : CarArt.COLOUR[Store.prefs(this).getInt("car colour", 1)] + " " + CarArt.SHAPE[shape].toLowerCase(Locale.ROOT).replace("suv", "SUV"), this::openCar);
@@ -983,14 +1237,14 @@ public class HomeActivity extends Activity {
             openSettings();
         });
         String maps = Apps.maps(this);
-        setting(list, "Maps app", "Used by Map, Work, Home and nearby places", maps == null ? "Choose" : Apps.name(this, maps), () -> openPicker("Maps app", a -> {
+        setting(list, "Maps app", Tpms.on(this) ? "Used for nearby places" : "Used by Map, Work, Home and nearby places", maps == null ? "Choose" : Apps.name(this, maps), () -> openPicker("Maps app", a -> {
             Store.prefs(this).edit().putString("maps", Apps.pkg(a.id)).apply();
             build();
             fitTag();
             openSettings();
         }));
         setting(list, "Welcome voice", "Plays once when the car starts", new String[] {"Off", "Spoken", "Your recording"}[Welcome.choice(this)], this::openVoice);
-        updateValue = setting(list, "Update Car Home", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
+        updateValue = setting(list, "Update NX Car Home", "Version " + Install.version(this) + ". Gets the newest from GitHub", updateValue(), () -> Install.start(this, getPackageName()));
         setting(list, "About and privacy", "What leaves this display, and credits", "Open", this::openAbout);
         list.setMinimumHeight(px(settingY));
         put(s, scroll, 0, 98, grid.at[Logic.SHEET][2], grid.at[Logic.SHEET][3] - 98);
@@ -1078,16 +1332,17 @@ public class HomeActivity extends Activity {
         FrameLayout s = openSheet("About and privacy");
         int w = grid.at[Logic.SHEET][2];
         String[] lines = {
-            "Car Home has no account, no ads and no tracking. Your trips, places and settings stay on this display.",
+            "NX Car Home has no account, no ads and no tracking. Your trips, places and settings stay on this display.",
             "For weather, your position to about 1 km goes to Open-Meteo.com.",
             "Work, Home and nearby places open in your maps app, which then knows where you go.",
             "Only Update and Install contact GitHub, when you tap them.",
             "Notification access is used only to see which song is playing.",
             "Weather and air quality data by Open-Meteo.com, licence CC BY 4.0.",
-            "Speed comes from GPS. Trust your car's own speedometer.",
+            "Trust your car's own speedometer, and check tyres with a gauge.",
+            "Based on Car Home 1.3.0 by Tanmay Pandey and on NX TPMS. Both MIT licence.",
             "Open Headunit, by Andr\u00e9 Rinas (AGPL-3.0), shows Android Auto. Google made or approved neither app.",
         };
-        TextView t = text(s, TextUtils.join("\n\n", lines), 32, 120, w - 64, grid.at[Logic.SHEET][3] - 140, 23, medium, p.ink, Gravity.START);
+        TextView t = text(s, TextUtils.join("\n\n", lines), 32, 120, w - 64, grid.at[Logic.SHEET][3] - 130, 21, medium, p.ink, Gravity.START);
         t.setSingleLine(false);
         t.setGravity(Gravity.TOP | Gravity.START);
     }
@@ -1109,6 +1364,7 @@ public class HomeActivity extends Activity {
         }
         if (result != RESULT_OK || data == null || data.getData() == null) return;
         android.net.Uri from = data.getData();
+        if (what == BACKUP) { background.execute(() -> { String text = readText(from); main.post(() -> copied(text)); }); return; }
         background.execute(() -> {
             boolean ok = what == PICTURE ? copyPicture(from) : copySound(from);
             main.post(() -> {
@@ -1118,6 +1374,25 @@ public class HomeActivity extends Activity {
                 else voice(Welcome.OWN);
             });
         });
+    }
+
+    /** The settings backup of NX TPMS, or nothing if it can't be read or is far too long to be one. */
+    private String readText(android.net.Uri from) {
+        try (InputStream in = getContentResolver().openInputStream(from)) {
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) > 0; ) { out.write(b, 0, n); if (out.size() > 200_000) return ""; }
+            return out.toString("UTF-8");
+        } catch (IOException | RuntimeException e) {
+            return "";
+        }
+    }
+
+    private void copied(String text) {
+        String said = Tpms.copy(this, text);
+        say(said == null ? "That isn't a settings backup from NX TPMS" : said);
+        if (root == null) build();
+        openTyreSettings();
     }
 
     private boolean copyPicture(android.net.Uri from) {
